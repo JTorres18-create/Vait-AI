@@ -77,18 +77,9 @@ class Note(BaseModel):
 
 KEYS = {'Education':'college school class georgia tech registration scholarship course study precalculus advisor', 'Finances':'finance finances money budget paycheck overtime savings expense options', 'Scheduling':'calendar schedule tomorrow today shift appointment deadline routine briefing', 'Projects':'project engineering coding build robotics', 'Personal':'mandarin english fitness gym health personal language', 'Research':'research article reference sources', 'Shared VAIT':'vait development code coding workspace'}
 def context_for(c, user, question):
-    words = set(re.findall(r'\w+', question.lower()))
-    broad = bool(words & {'briefing','recap','overview'})
-    selected = [f for f in FOLDERS if broad or words.intersection(KEYS[f].split())]
-    # Filter on owner before selecting content. Limit total note context to 6000 characters.
-    result=[]; size=0
-    for f in selected:
-        owner = 'shared' if f=='Shared VAIT' else user
-        for row in c.execute('SELECT title,body FROM notes WHERE owner=? AND folder=? ORDER BY rowid DESC LIMIT 8',(owner,f)):
-            entry=f'{f}: {row["title"]} — {row["body"]}'[:1000]
-            if size+len(entry)>6000: break
-            result.append((f,entry)); size+=len(entry)
-    return result
+    from memory_engine import retrieve_notes
+    return retrieve_notes(c, user, question, FOLDERS, KEYS)
+   
 
 def model_reply(user, messages, context):
     from openai import OpenAI
