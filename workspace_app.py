@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
+from memory_capture import extract_memory
+from memory_confirmation import (
+    initialize_pending,
+    propose_memory,
+    resolve_memory
+)
 
 FOLDERS = ('Education','Finances','Scheduling','Projects','Personal','Research','Shared VAIT')
 COOKIE = 'vait_workspace_session'
@@ -54,6 +60,7 @@ def initialize(path):
         CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id), role TEXT NOT NULL, text TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, owner TEXT NOT NULL, folder TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL);
         ''')
+        initialize_pending(c)
 
 def set_password(path, name, password):
     if name not in ('Jose','Joan') or len(password) < 12 or len(password)>200:
@@ -69,6 +76,9 @@ class Login(BaseModel):
 class Question(BaseModel):
     message: str = Field(min_length=1,max_length=4000)
     chat_id: str | None = Field(default=None,max_length=64)
+class MemoryDecision(BaseModel):
+    approve: StrictBool
+
 class Title(BaseModel):
     title: str = Field(min_length=1,max_length=100)
 class Note(BaseModel):
@@ -181,14 +191,58 @@ def create_app(path=None, secure_cookie=True, reply=model_reply):
                 owned(c,user,payload.chat_id)
                 previous=[dict(r) for r in c.execute('SELECT role,text FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT 12',(payload.chat_id,))][::-1]
             notes=context_for(c,user,q)
-        answer=reply(user,previous+[{'role':'user','text':q}],notes)
+        candidate = extract_memory(q, KEYS)
+        proposal = None
+
+        if candidate:
+            answer = "I identified a possible memory. Please approve or discard it."
+        else:
+            answer=reply(user,previous+[{'role':'user','text':q}],notes)
         cid=payload.chat_id or secrets.token_hex(16); now=time.time_ns()
         with db(path) as c:
             if payload.chat_id: owned(c,user,cid)
             else: c.execute('INSERT INTO chats VALUES(?,?,?,?)',(cid,user,(q[:57]+'…' if len(q)>58 else q),now))
             c.executemany('INSERT INTO messages(chat_id,role,text) VALUES(?,?,?)',[(cid,'user',q),(cid,'assistant',answer)])
             c.execute('UPDATE chats SET updated=? WHERE id=? AND owner=?',(now,cid,user))
-        return {'id':cid,'response':answer,'sources':list(dict.fromkeys(f for f,_ in notes))}
+
+            if candidate:
+                pid = propose_memory(c, user, candidate)
+                proposal = {"id": pid, **candidate}
+        return {
+            'id': cid,
+            'response': answer,
+            'sources': [] if candidate else list(dict.fromkeys(f for f,_ in notes)),
+            'memory_proposal': proposal
+        }
+
+    @app.get('/api/memory/proposals')
+    def pending_memories(user=Depends(current)):
+        with db(path) as c:
+            c.execute(
+                "DELETE FROM pending_memories WHERE owner=? AND expires<=?",
+                (user, int(time.time()))
+            )
+            rows = c.execute(
+                'SELECT id,folder,title,body,expires FROM pending_memories '
+                'WHERE owner=? AND expires>? ORDER BY rowid DESC',
+                (user, int(time.time()))
+            )
+            return [dict(row) for row in rows]
+
+    @app.post('/api/memory/proposals/{pid}/resolve')
+    def memory_decision(pid: str, payload: MemoryDecision, user=Depends(current)):
+        with db(path) as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute(
+                "DELETE FROM pending_memories WHERE owner=? AND expires<=?",
+                (user, int(time.time()))
+            )
+            result = resolve_memory(c, user, pid, payload.approve)
+
+        if result == "not_found":
+            raise HTTPException(404, "Memory proposal not found or expired.")
+
+        return {"status": result}
     @app.get('/api/notes/{folder}')
     def notes(folder:str,user=Depends(current)):
         with db(path) as c: return [dict(r) for r in c.execute('SELECT id,title,body FROM notes WHERE owner=? AND folder=? ORDER BY rowid DESC',(scope(folder,user),folder))]

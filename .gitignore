@@ -35,3 +35,23 @@ main_backup_oct11.py
 
 # Temporary files
 *.tmp
+
+# Private workspace databases
+private_data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+
+# Private keys
+*.pem
+*.key
+id_ed25519
+id_rsa
+
+# Local logs and backups
+*.log
+*.bak
+*.backup
